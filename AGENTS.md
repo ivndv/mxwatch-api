@@ -7,10 +7,15 @@ Guía operativa y técnica para agentes de IA que colaboran en el desarrollo, ma
 **MXWatch API** es el motor central de datos y backend REST para la plataforma MXWatch. Su responsabilidad principal es consultar, gestionar y proveer toda la información estadística, geográfica e inteligencia territorial que consume el mapa táctico interactivo (`mxwatch`).
 
 - **Propósito:** API HTTP rápida, tipada y documentada con OpenAPI/Swagger, estructurada sobre PostgreSQL y Drizzle ORM, protegida mediante autenticación server-to-server (`x-api-key`), limitación de tasa y cabeceras de seguridad.
-- **Documentación en vivo (Swagger):** [http://mxwatch-api.fluxdv.icu/api/docs](http://mxwatch-api.fluxdv.icu/api/docs)
+- **Dominio en producción:** [https://mxwatch-api.liuma.app](https://mxwatch-api.liuma.app)
+- **Documentación en vivo (Swagger):** [https://mxwatch-api.liuma.app/api/docs](https://mxwatch-api.liuma.app/api/docs)
 - **Repositorio:** [https://github.com/ivndv/mxwatch-api](https://github.com/ivndv/mxwatch-api)
 
 ## 2. Antes de tocar código
+
+- Lee `docs/diseno-y-arquitectura.md`: capas, flujos, datos, seguridad y despliegue.
+- Lee `docs/MODELO.md`: tablas, relaciones y reglas del esquema PostgreSQL.
+- Lee `docs/API.md`: rutas, respuestas y errores.
 
 **CodeGraph** (índice de símbolos del repo): usa `codegraph_explore` (`query`, `maxFiles`, `projectPath`) antes de un grep masivo o de leer varios archivos; devuelve fuente verbatim, rutas de llamada e impacto.
 
@@ -79,15 +84,36 @@ mxwatch-api/
 
 ## 5. Arquitectura y flujo de datos
 
+| Dimensión | Valor |
+| :--- | :--- |
+| **Tipo de aplicación** | API REST (Hono + Drizzle + PostgreSQL, Docker/Dokploy) |
+| **Arquitectura** | Capas `routes → controllers → schemas` + middlewares |
+| **Modelo de datos** | PostgreSQL (presencia territorial, cárteles, estados) |
+| **Renderizado** | No aplica (API) |
+| **Estado** | No aplica (stateless) |
+| **i18n** | No aplica (API) |
+| **Auth** | `x-api-key` (fail-closed) |
+| **Rate limiting** | Por IP |
+| **Validación** | Zod + Hono OpenAPI |
+| **Migraciones** | Drizzle Kit `db:push` (sin versionadas) |
+
+### 5.1 Flujo de datos
+
+```text
+Request → middlewares (API Key, CORS, rate limit) → ruta OpenAPI → controller → Drizzle → PostgreSQL
+```
+
 La API se compone de rutas declaradas con `@hono/zod-openapi` (`src/routes/`), controladores que consultan PostgreSQL vía Drizzle (`src/controllers/`) y esquemas Zod compartidos (`src/schemas/`). El entrypoint `src/index.ts` registra los middlewares de `src/middlewares/`: autenticación `x-api-key` (fail-closed) en rutas protegidas, límite de payload, CORS, rate limit y cabeceras de seguridad.
 
-### 5.1 Rutas públicas (sin API Key)
+### 5.2 Rutas
+
+**Públicas (sin API Key):**
 
 - `GET /api/health`: healthcheck del servicio y verificación operativa.
 - `GET /api/docs`: interfaz Swagger UI para exploración interactiva.
 - `GET /api/doc`: especificación OpenAPI en formato JSON.
 
-### 5.2 Rutas protegidas (requieren header `x-api-key`)
+**Protegidas (`x-api-key`):**
 
 - `GET /api/map`: consolidado de presencia de cárteles por estado para colorear el mapa en el frontend.
 - `GET /api/cartels`: catálogo maestro de cárteles y organizaciones.
@@ -133,6 +159,18 @@ bun run lint
 
 ## 8. Convenciones y reglas críticas
 
+### 8.1 Ejecución de checks
+
+- No ejecutar tests ni linter de forma reactiva tras cada cambio; acumula los cambios y corre todo una sola vez al final.
+
+### 8.2 Estilo de código
+
+- Español en código, comentarios y documentación.
+- Tipado estricto: sin `any`; interfaces explícitas.
+- Comentarios de una línea explicando el *por qué*.
+
+### 8.3 Reglas de negocio y seguridad
+
 - **Gestor de paquetes exclusivo:** usa siempre **`bun`**. Nunca ejecutes `npm`, `yarn` ni `pnpm`.
 - **Autenticación fail-closed:** nunca relajes la verificación de `API_KEY` en `middlewares/auth.ts` sin autorización explícita.
 - **Validación OpenAPI estricta:** cualquier endpoint nuevo debe definirse primero como ruta OpenAPI con sus esquemas Zod en `src/routes/` y `src/schemas/`.
@@ -148,10 +186,10 @@ bun run lint
 
 ## 10. CI/CD
 
-Flujo: `push`/`PR` a `main`/`develop` → **lint**, **typecheck** y **docker build** en paralelo → **deploy** solo en `push` a `main`.
-
-- Setup centralizado en la composite `./.github/actions/setup` (versiones Node/Bun + cache de `node_modules` + `--frozen-lockfile`).
-- `lint` corre `bun run check` (`biome ci`, read-only) y `typecheck` corre `tsc --noEmit`.
-- `docker` construye la imagen sin publicarla, para detectar fallos del `Dockerfile` antes de `main`.
-- `deploy` dispara el despliegue en **Dokploy** por webhook HTTPS autenticado con Cloudflare Access (sin SSH); el build Docker ocurre en el VPS.
-- Hardening: `concurrency` (cancela runs obsoletos del mismo ref) y `permissions: contents: read`.
+- **Disparadores:** `push` y `pull_request` a `main`/`develop`; `concurrency` (cancela runs obsoletos) y `permissions: contents: read`.
+- **Jobs (`.github/workflows/ci-cd.yml`):** `lint` → `typecheck` → `docker` (build) → `deploy`.
+  - `lint` — `bun run check` (`biome ci`); `typecheck` — `tsc --noEmit`.
+  - `docker` construye la imagen sin publicarla, para detectar fallos del `Dockerfile`.
+  - `deploy` dispara el webhook de **Dokploy** por HTTPS con Cloudflare Access (sin SSH); el build Docker ocurre en el VPS, solo en `push` a `main`.
+- **Setup:** composite `./.github/actions/setup` (Node/Bun + caché + `--frozen-lockfile`).
+- **Escaneo de secretos:** `gitleaks` (workflow reutilizable `ivndv/.github`).
